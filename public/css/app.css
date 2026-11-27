@@ -294,3 +294,6 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .chk input { accent-color: var(--primary, #2563eb); }
 .danger { background: #fee2e2 !important; color: #dc2626 !important; }
 .danger:hover { background: #fecaca !important; }
+
+/* 批量导入结果弹窗间距 */
+.mt { margin-top: 12px; }

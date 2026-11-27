@@ -372,6 +372,54 @@ console.log('\n12. 系统管理（组织/员工/账号）');
   const forbid = await api('GET', '/users', undefined, 403);
   check('学员无权访问账号管理(403)', forbid.status === 403);
   token = saved;
+
+  // ===== 12.1 员工批量导入（仅 system_admin）=====
+  {
+    const XLSX = await import('xlsx');
+    const rows = [
+      { 员工编号: 'E9I1' + Date.now().toString().slice(-4), 姓名: '批量一号', 所属单位ID: 'BR-A1', 岗位: '导入岗', 职级: 'P3' },   // 成功
+      { 员工编号: 'E9I2' + Date.now().toString().slice(-4), 姓名: '批量二号', 所属单位ID: 'ADMIN', 岗位: '行政', 职级: 'P2' },        // 成功
+      { 员工编号: 'E0201', 姓名: '已存在重复', 所属单位ID: 'BR-A1', 岗位: '重复', 职级: '' },                                          // 重复->跳过
+      { 员工编号: 'E9I3' + Date.now().toString().slice(-4), 姓名: '坏组织', 所属单位ID: 'NOORG', 岗位: '', 职级: '' },                  // 组织不存在
+      { 员工编号: 'E9I4' + Date.now().toString().slice(-4), 姓名: '停用组织', 所属单位ID: 'ORG-13', 岗位: '', 职级: '' },               // 停用组织
+      { 员工编号: '', 姓名: '', 所属单位ID: '', 岗位: '', 职级: '' },                                                                  // 全空忽略
+      { 员工编号: 'E9I5' + Date.now().toString().slice(-4), 姓名: '', 所属单位ID: 'BR-A1', 岗位: '缺名', 职级: '' },                    // 缺姓名
+    ];
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '员工');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const fd = new FormData();
+    fd.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'smoke_import.xlsx');
+
+    // 管理员导入
+    const imp = await fetch(BASE + '/import/employees', {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd,
+    });
+    const impData = await imp.json().catch(() => ({}));
+    check('管理员批量导入(admin)', imp.status === 200 && impData.created === 2);
+    check('导入明细：重复计数', impData.duplicate === 1);
+    check('导入明细：组织错误计数', impData.orgMissing === 2);
+    check('导入明细：返回错误行信息', Array.isArray(impData.errors) && impData.errors.length >= 3);
+    // 导入后能按编号查到
+    const findI = await api('GET', `/employees?kw=${rows[0]['员工编号']}`);
+    check('批量导入员工可检索', (findI.data.items || []).length === 1);
+
+    // 非管理员（hr）导入被拒
+    const hrL = await api('POST', '/auth/login', { username: 'hr', password: 'admin123' });
+    const saved2 = token; token = hrL.data.token;
+    const fd2 = new FormData();
+    fd2.append('file', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'smoke_import.xlsx');
+    const impForbid = await fetch(BASE + '/import/employees', {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd2,
+    });
+    check('非管理员（hr）导入被拒(403)', impForbid.status === 403);
+    token = saved2;
+
+    // 清理：导入成功的两条离职（软删）
+    await api('DELETE', `/employees/${rows[0]['员工编号']}`);
+    await api('DELETE', `/employees/${rows[1]['员工编号']}`);
+  }
 }
 
 console.log(`\n========== 结果：${passed} 通过 / ${failed} 失败 ==========`);

@@ -58,10 +58,13 @@
   let ME = null;
 
   async function api(method, path, body) {
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = {};
     if (TOKEN) headers.Authorization = `Bearer ${TOKEN}`;
+    // FormData 由浏览器自动设置 multipart 边界，勿手动指定 Content-Type
+    const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+    if (!isForm && body !== undefined) headers['Content-Type'] = 'application/json';
     const res = await fetch('/api' + path, {
-      method, headers, body: body ? JSON.stringify(body) : undefined,
+      method, headers, body: isForm ? body : (body ? JSON.stringify(body) : undefined),
     });
     let data = {};
     try { data = await res.json(); } catch { /* non-json */ }
@@ -1564,13 +1567,18 @@
 
     const card = el('div', 'card');
     const bar = el('div', 'filter-bar');
+    const isAdmin = hasRole('system_admin');
     bar.innerHTML = `
       <span>组织：</span><select id="empOrg"><option value="">全部</option>
         ${(orgs.items || []).filter(o => o.valid).map(o => `<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}
       </select>
       <span>关键词：</span><input id="empKw" placeholder="编号/姓名/岗位" style="width:160px">
       <button class="btn sm" id="empSearch">查询</button>
-      <button class="btn sm primary" id="empNew" style="margin-left:auto">+ 新增员工</button>`;
+      ${isAdmin ? `
+        <button class="btn sm" id="empTpl" style="margin-left:auto">⬇ 下载模板</button>
+        <button class="btn sm primary" id="empImport">⇧ 批量导入</button>` : ''}
+      <button class="btn sm primary" id="empNew" ${isAdmin ? '' : 'style="margin-left:auto"'}>+ 新增员工</button>
+      <input type="file" id="empFile" accept=".xlsx,.xls" hidden>`;
     card.appendChild(bar);
     const t = el('table', 'tbl');
     t.innerHTML = `<thead><tr><th>编号</th><th>姓名</th><th>所属组织</th><th>岗位</th><th>职级</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody>`;
@@ -1617,6 +1625,51 @@
     $('#empOrg').onchange = doSearch;
     $('#empKw').onkeydown = (ev) => { if (ev.key === 'Enter') doSearch(); };
     $('#empNew').onclick = () => empEdit(null, orgs.items || []);
+
+    // ===== 批量导入（仅 system_admin 显示按钮）=====
+    if (isAdmin) {
+      // 下载导入模板
+      $('#empTpl').onclick = async () => {
+        const res = await fetch('/api/import/template/employees', { headers: TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {} });
+        if (!res.ok) { toast('模板下载失败', 'err'); return; }
+        const blob = await res.blob();
+        const a = el('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '员工导入模板.xlsx';
+        document.body.appendChild(a); a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+        toast('模板已下载（员工编号/姓名/所属单位ID 为必填）');
+      };
+      // 选择文件后自动上传
+      $('#empImport').onclick = () => $('#empFile').click();
+      $('#empFile').onchange = async () => {
+        const f = $('#empFile').files[0];
+        if (!f) return;
+        $('#empFile').value = '';
+        const fd = new FormData();
+        fd.append('file', f);
+        toast(`正在导入 ${f.name}…`);
+        try {
+          const r = await api('POST', '/import/employees', fd);
+          renderImportResult(r, f.name);
+          nav('sysusers'); // 刷新列表
+        } catch (e) { toast(`导入失败：${e.message}`, 'err'); }
+      };
+    }
+
+    // 导入结果弹窗
+    function renderImportResult(r, fileName) {
+      const body = el('div');
+      body.className = 'detail-list';
+      body.innerHTML = `
+        <div class="dl"><span class="k">文件</span><span class="v">${esc(fileName)}</span></div>
+        <div class="dl"><span class="k">成功导入</span><span class="v"><b style="color:var(--success)">${r.created || 0}</b> 人</span></div>
+        <div class="dl"><span class="k">跳过</span><span class="v">${(r.skipped || 0) - (r.duplicate || 0) - (r.orgMissing || 0)} 行（空行/缺字段/格式错）</span></div>
+        ${r.duplicate ? `<div class="dl"><span class="k">重复</span><span class="v">${r.duplicate} 条（员工编号已存在，自动跳过）</span></div>` : ''}
+        ${r.orgMissing ? `<div class="dl"><span class="k">组织错误</span><span class="v">${r.orgMissing} 条（组织不存在或已停用）</span></div>` : ''}
+        ${(r.errors || []).length ? `<div class="mt"><b>明细（前 ${r.errors.length} 条）：</b></div><ul style="max-height:200px;overflow:auto;font-size:12px;color:var(--danger);padding-left:18px">${r.errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : '<div class="mt" style="color:var(--success)">✓ 全部行校验通过</div>'}`;
+      openModal({ title: '批量导入结果', body, width: 'lg' });
+    }
   };
 
   async function empEdit(id, orgs) {

@@ -61,7 +61,7 @@ bash scripts/run-e2e.sh
 | 管理指标 | 八项管理指标卡（能力缺口/导师覆盖/匹配率/首考通过/应用验证/培养效果/成果复用/接续覆盖）|
 | **系统管理** | | 
 | 组织管理 | 组织树可视化（领导小组/统筹办/业务部门/分公司/职能部门/班组），新增/改名/调上级/停用（软删留痕），展示各组织在职人数 |
-| 员工管理 | 员工台账（按组织/关键词筛选）、单个新增/编辑（组织/岗位/职级）、办理离职（保留历史 + 连带停用账号） |
+| 员工管理 | 员工台账（按组织/关键词筛选）、单个新增/编辑（组织/岗位/职级）、办理离职（保留历史 + 连带停用账号）；**批量导入**（仅系统管理员：下载模板 → 上传 Excel → 结果明细，重复/缺字段/坏组织自动跳过并提示） |
 | 账号管理 | 账号列表（绑定员工/角色/状态）、新建账号（一人一账号绑定员工）、重置密码、分配角色（可兼任）、启停（内置 admin 不可停用） |
 
 ## 核心 API（对齐方案 9.2 接口设计要点）
@@ -110,6 +110,8 @@ bash scripts/run-e2e.sh
 | POST | `/api/users/:id/reset-password` | 重置密码（新密码可即时登录） |
 | PUT | `/api/users/:id/roles` | 分配角色（JSON 数组，可兼任） |
 | PUT | `/api/users/:id/active` | 启停账号（停用后不可登录；admin 不可停用） |
+| GET | `/api/import/template/employees` | 下载员工批量导入模板（含「填写说明」sheet 与有效组织清单） |
+| POST | `/api/import/employees` | **员工批量导入（仅 system_admin）**：上传 xlsx，返回 created/skipped（重复/缺字段/坏组织明细） |
 
 ## 关键设计决策
 
@@ -120,7 +122,7 @@ bash scripts/run-e2e.sh
 - **版本锁定**：立项时锁定已发布标准版本，后续标准升级不影响在途任务。
 - **应用闭环**：考核通过但无应用证据 → 任务停 `verification`；登记应用验证并复评 `confirmed` 后任务才 `completed`（不自动完成全过程）。
 - **激励幂等**：同一 `source_type+source_id` 只允许一条有效激励，重复提交返回既有记录 `duplicate:true`，配合「冲正后再重算」形成防重复支付闭环；未发布政策不可测算。
-- **系统管理**：组织/员工/账号三套后台管理均为软变更（`valid=0`/`status=left`/`active=0` 保留历史与审计），不物理删除；组织停用前置校验（有下级或在职员工拒绝）；员工一人一账号（绑定唯一）；所有管理操作写入 `workflow_event` 审计日志；账号/组织/员工接口仅 `system_admin/hr/coordinator` 角色可访问（冒烟覆盖学员越权 403）。
+- **系统管理**：组织/员工/账号三套后台管理均为软变更（`valid=0`/`status=left`/`active=0` 保留历史与审计），不物理删除；组织停用前置校验（有下级或在职员工拒绝）；员工一人一账号（绑定唯一）；所有管理操作写入 `workflow_event` 审计日志；账号/组织接口仅 `system_admin/hr/coordinator`、**员工批量导入仅 `system_admin`**（权限矩阵见上，冒烟覆盖学员/人力越权 403）。
 - **角色化界面**：侧栏 16 个菜单按登录人角色过滤渲染（`roles` 白名单，缺省=登录可见，`system_admin` 恒全量），无权限菜单不渲染、直达路由被护栏拦截；页面内操作按钮同步按角色收敛（如培养需求的审核/匹配按钮、员工行的编辑/离职按钮），前端隐藏 + 后端 403 双保险。角色矩阵见「角色与菜单」。
 - **表单体验**：全局输入/下拉/多行文本框加大 padding（10px 12px）与字号（13.5px），弹窗宽度 620→680（大表单 860→900），筛选栏同规格，下拉框加箭头指示，适配中文填写友好。
 
@@ -136,7 +138,7 @@ bash scripts/run-e2e.sh
 | 应用复评 | 上述 + learner |
 | 激励预算 | system_admin / coordinator / unit_admin / hr / finance |
 | 组织管理 / 账号管理 | system_admin / coordinator / hr |
-| 员工管理 | system_admin / coordinator / hr / unit_admin（unit_admin 仅可新增，编辑/离职仅前三） |
+| 员工管理 | system_admin / coordinator / hr / unit_admin（unit_admin 仅可新增，编辑/离职仅前三）；**批量导入仅 system_admin** |
 
 ## 目录结构
 
@@ -148,7 +150,7 @@ src/
 public/
   index.html  css/app.css  js/app.js（SPA 前端 16 页，含系统管理 3 页）
 scripts/
-  smoke.js    端到端冒烟（161 项断言：二期 75 + 三期 49 + 系统管理 37）
+  smoke.js    端到端冒烟（171 项断言：二期 75 + 三期 49 + 系统管理 37 + 批量导入 10）
   run-e2e.sh  一键验证
 data/          SQLite 数据文件（运行时生成）
 ```

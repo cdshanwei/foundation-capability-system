@@ -373,11 +373,12 @@ function importRoutes() {
   r.get('/export/capability-records', sendXlsx(excelSvc.exportCapabilityRecords(), 'capability_records.xlsx'));
 
   const mul = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 } });
-  r.post('/employees', requireRoles('system_admin', 'unit_admin', 'coordinator', 'hr'), mul.single('file'), (req, res) => {
+  // 员工批量导入：仅 system_admin（管理员）可用
+  r.post('/employees', requireRoles('system_admin'), mul.single('file'), (req, res) => {
     try {
       if (!req.file) return res.status(400).json({ error: '缺少文件' });
       const rows = excelSvc.parseXlsxBuffer(req.file.buffer);
-      res.json(excelSvc.importEmployees(rows));
+      res.json(excelSvc.importEmployees(rows, { operatorId: req.user.employee_id }));
     } catch (e) { res.status(400).json({ error: e.message }); }
   });
   r.post('/capabilities', requireRoles('system_admin', 'business', 'coordinator'), mul.single('file'), (req, res) => {
