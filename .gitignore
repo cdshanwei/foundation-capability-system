@@ -1,0 +1,29 @@
+# 依赖
+node_modules/
+
+# 运行时数据与日志
+data/*.db
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+*.log
+logs/
+/tmp/
+
+# 操作系统
+.DS_Store
+Thumbs.db
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+
+# 敏感文件（token、凭据等）
+*_token*
+*.token
+.gh_token
+
+# 临时与缓存
+.cache/
+*.tmp

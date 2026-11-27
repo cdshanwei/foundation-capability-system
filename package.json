@@ -1,0 +1,22 @@
+{
+  "name": "foundation-capability-system",
+  "version": "1.0.0",
+  "description": "公司根基能力建设与人才培养系统（二期最小可用闭环）",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "start": "node src/server.js",
+    "db:init": "node src/db/init.js",
+    "db:seed": "node src/db/seed.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "xlsx": "^0.18.5"
+  }
+}
