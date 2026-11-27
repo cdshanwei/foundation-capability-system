@@ -27,3 +27,6 @@ Thumbs.db
 # 临时与缓存
 .cache/
 *.tmp
+
+# MobileWork 运行时数据（不进库）
+.mobilework/

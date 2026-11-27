@@ -23,16 +23,17 @@ export function getCapabilityVersions(capabilityId) {
   return db.prepare('SELECT * FROM capability_version WHERE capability_id=? ORDER BY version_no, grade').all(capabilityId);
 }
 
-/** 创建能力标准（含初始版本） */
+/** 创建能力标准（含初始版本）；id 自动生成 C 系列，code 未传时自动生成 SC 系列 */
 export function createCapability({ code, name, department, businessScenario, applyPositions, specialty, versionData, operatorId }) {
   return withTransaction(() => {
-    const dup = db.prepare('SELECT id FROM capability WHERE code=?').get(code);
-    if (dup) throw new Error(`能力编码 ${code} 已存在`);
+    const finalCode = (code && String(code).trim()) ? String(code).trim() : genCapCode();
+    const dup = db.prepare('SELECT id FROM capability WHERE code=?').get(finalCode);
+    if (dup) throw new Error(`能力编码 ${finalCode} 已存在`);
     const id = genCapId();
     db.prepare(`
       INSERT INTO capability (id, code, name, department, business_scenario, apply_positions, specialty, status)
-      VALUES (?,?,?,?,?,?,?,?,'draft')
-    `).run(id, code, name, department, businessScenario || '', applyPositions || '', specialty || '');
+      VALUES (?,?,?,?,?,?,?,'draft')
+    `).run(id, finalCode, name, department, businessScenario || '', applyPositions || '', specialty || '');
 
     const v = versionData || {};
     db.prepare(`
@@ -45,14 +46,22 @@ export function createCapability({ code, name, department, businessScenario, app
            v.evidenceRequirements || '', v.validYears || 2, v.owner || '');
 
     logEvent('capability', id, 'create', operatorId, null, 'draft', '');
-    return { id, code };
+    return { id, code: finalCode };
   });
 }
 
-let _capSeq = 100;
+/** 自动生成能力 id：取库内现有最大 C{编号} +1（如 C05）；无则从 C01 起 */
 function genCapId() {
-  _capSeq += 1;
-  return `C${String(_capSeq).padStart(2, '0')}`;
+  const row = db.prepare("SELECT MAX(CAST(SUBSTR(id, 2) AS INTEGER)) AS m FROM capability WHERE id GLOB 'C[0-9]*'").get();
+  const next = (row && row.m ? Number(row.m) : 0) + 1;
+  return `C${String(next).padStart(2, '0')}`;
+}
+
+/** 自动生成能力编码：取库内现有最大 SC-{编号} +1（如 SC-13）；无则从 SC-01 起 */
+function genCapCode() {
+  const row = db.prepare("SELECT MAX(CAST(SUBSTR(code, 4) AS INTEGER)) AS m FROM capability WHERE code GLOB 'SC-[0-9]*'").get();
+  const next = (row && row.m ? Number(row.m) : 0) + 1;
+  return `SC-${String(next).padStart(2, '0')}`;
 }
 
 /** 发布/修订/停用版本状态机 */

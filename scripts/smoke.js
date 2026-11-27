@@ -57,6 +57,11 @@ console.log('\n2. 能力目录');
   const badVer = await api('POST', '/capabilities/C04/versions', { grade: 'L2', standard: '' }, 201);
   const badPub = await api('POST', `/capabilities/versions/${badVer.data.id}/transition`, { to: 'published' }, 400);
   check('不完整版本直接发布被拒绝(400)', badPub.status === 400);
+  // 新建能力：不传 code 自动生成（id 与 code 均自动递增）
+  const newCap = await api('POST', '/capabilities', { name: '冒烟自动编码能力', department: '业务一部', specialty: '测试', businessScenario: '自动编码', applyPositions: '测试岗' }, 201);
+  check('新建能力自动生成编码', !!newCap.data.id && newCap.data.id.startsWith('C') && newCap.data.code && newCap.data.code.startsWith('SC-'));
+  const capDup = await api('POST', '/capabilities', { code: newCap.data.code, name: '重复编码能力' }, 400);
+  check('重复能力编码拒绝(400)', capDup.status === 400);
 }
 
 // ---------- 3. 导师 ----------
