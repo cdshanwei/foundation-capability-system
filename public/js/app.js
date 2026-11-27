@@ -56,6 +56,7 @@
   // ============ API 封装 ============
   let TOKEN = localStorage.getItem('fw_token') || '';
   let ME = null;
+  let EMP_LIST = [];   // 员工列表（审批流选人用）
 
   async function api(method, path, body) {
     const headers = {};
@@ -163,6 +164,8 @@
     { id: 'match', label: '导师匹配', icon: '⇄', roles: ['system_admin', 'coordinator', 'unit_admin', 'branch_head'] },
     // 培养任务：导师可推进，学员仅查看自己
     { id: 'assignments', label: '培养任务', icon: '☰', roles: ['system_admin', 'coordinator', 'unit_admin', 'branch_head', 'mentor'] },
+    // 审批中心：我的待办（审批人）与我发起的（发起人）
+    { id: 'approvals', label: '审批中心', icon: '⚖', roles: ['system_admin', 'coordinator', 'unit_admin', 'branch_head', 'mentor', 'assessor', 'hr', 'business', 'finance'] },
     // 独立考核：主考/管理/统筹；学员不可发起
     { id: 'assessments', label: '独立考核', icon: '✓', roles: ['system_admin', 'coordinator', 'unit_admin', 'branch_head', 'mentor', 'assessor'] },
     { id: 'profiles', label: '能力档案', icon: '▣' },
@@ -416,12 +419,132 @@
     });
     if (!(actions[a.status] || []).length) progress.appendChild(el('span', '', '（终态，无后续动作）'));
     body.appendChild(progress);
+    // 审批流程面板
+    const flowHost = el('div'); flowHost.id = 'flowHost';
+    body.appendChild(flowHost);
+    renderApprovalFlow(flowHost, {
+      objectType: 'assignment', objectId: a.id,
+      title: '培养任务立项审批',
+      _refresh: () => taskDetail(a.id),
+    });
     const footer = [];
     const close = el('button', 'btn', '关闭'); close.onclick = closeModal; footer.push(close);
     openModal({ title: `培养任务 · ${a.id}`, body, footer, width: 'lg' });
   }
-  ROUTES.mentors = async function (page) {
-    const data = await get('/mentors');
+  // ---------------- 审批中心（我的待办 / 我发起的） ----------------
+  const OBJ_TYPE_LABEL = { assignment: '培养任务', learning_demand: '培养需求', assessment: '考核单', capability_version: '能力版本' };
+  ROUTES.approvals = async function (page) {
+    const [todos, mined] = await Promise.all([get('/approvals/todos'), get('/approvals/mine')]);
+    page.innerHTML = '';
+    const head = el('div', 'page-head');
+    head.innerHTML = `<div><h2>审批中心</h2><div class="desc">我的待审批任务（审批人）与发起的审批流（流程链可视化）</div></div>`;
+    page.appendChild(head);
+
+    // 待办一览
+    const card = el('div', 'card');
+    card.appendChild(el('div', 'card-head', `待我审批（${todos.items.length}）`));
+    const t1 = el('table', 'tbl');
+    t1.innerHTML = `<thead><tr><th>流程</th><th>对象</th><th>发起人</th><th>当前节点</th><th>发起时间</th><th>操作</th></tr></thead><tbody></tbody>`;
+    const tb1 = $('tbody', t1);
+    (todos.items || []).forEach(f => {
+      const me = ME?.employee_id;
+      const cur = (f.nodes || []).find(n => n.step_no === f.current_step);
+      const tr = el('tr');
+      tr.innerHTML = `<td><b>${esc(f.title || '')}</b></td>
+        <td>${esc(OBJ_TYPE_LABEL[f.object_type] || f.object_type)} · ${esc(f.object_id)}</td>
+        <td>${esc(f.creator_name || f.creator_id)}</td>
+        <td>第 ${f.current_step}/${(f.nodes || []).length} 级 · ${esc(cur?.approver_name || '')}</td>
+        <td>${fmtDate(f.created_at)}</td><td></td>`;
+      const act = $('td:last-child', tr);
+      const goBtn = el('button', 'btn sm success', '去审批');
+      goBtn.onclick = () => openObjectForApproval(f);
+      act.appendChild(goBtn);
+      tb1.appendChild(tr);
+    });
+    if (!(todos.items || []).length) t1.querySelector('tbody').innerHTML = '<tr><td colspan="6" class="empty">暂无待我审批的流程 🎉</td></tr>';
+    card.appendChild(t1);
+    page.appendChild(card);
+
+    // 我发起的
+    const card2 = el('div', 'card');
+    card2.appendChild(el('div', 'card-head', `我发起的（${mined.items.length}）`));
+    const t2 = el('table', 'tbl');
+    t2.innerHTML = `<thead><tr><th>流程</th><th>对象</th><th>状态</th><th>进度</th><th>发起时间</th><th>操作</th></tr></thead><tbody></tbody>`;
+    const tb2 = $('tbody', t2);
+    (mined.items || []).forEach(f => {
+      const [fLabel, fCls] = FLOW_STYLE[f.status] || [f.status, 'gray'];
+      const done = (f.nodes || []).filter(n => n.status === 'approved').length;
+      const total = (f.nodes || []).length;
+      const tr = el('tr');
+      tr.innerHTML = `<td><b>${esc(f.title || '')}</b></td>
+        <td>${esc(OBJ_TYPE_LABEL[f.object_type] || f.object_type)} · ${esc(f.object_id)}</td>
+        <td><span class="badge ${fCls}">${fLabel}</span></td>
+        <td>${done}/${total} 级已通过</td>
+        <td>${fmtDate(f.created_at)}</td><td></td>`;
+      const act = $('td:last-child', tr);
+      const view = el('button', 'btn sm', '查看链路');
+      view.onclick = () => viewFlowModal(f);
+      act.appendChild(view);
+      if (f.status === 'running') {
+        const wd = el('button', 'btn sm warn', '撤回');
+        wd.onclick = async () => { try { await post(`/approvals/${f.id}/withdraw`); toast('已撤回'); nav('approvals'); } catch (e) { toast(e.message, 'err'); } };
+        act.appendChild(wd);
+      }
+      tb2.appendChild(tr);
+    });
+    if (!(mined.items || []).length) t2.querySelector('tbody').innerHTML = '<tr><td colspan="6" class="empty">暂无发起的审批流</td></tr>';
+    card2.appendChild(t2);
+    page.appendChild(card2);
+
+    // 我处理过的（历史）
+    page.appendChild(el('div', 'card', ''));
+  };
+
+  /** 按单据打开详情（用于审批场景跳转） */
+  function openObjectForApproval(f) {
+    switch (f.object_type) {
+      case 'assignment': return taskDetail(f.object_id);
+      case 'learning_demand': return demandDetail(f.object_id);
+      case 'assessment': {
+        // 拉取考核单详情后打开评分弹窗
+        get(`/assessments/${f.object_id}`).then(a => {
+          const refresh = () => { const d = openModal({ title: `考核单 · ${a.id}`, body: assessmentForm(a, refresh), footer: [], width: 'lg' }); if (a.status === 'draft') d.modal.querySelector('.m-foot').appendChild(assessmentSubmitBtn(a)); };
+          const d = openModal({ title: `考核单 · ${a.id}`, body: assessmentForm(a, refresh), footer: [], width: 'lg' });
+          if (a.status === 'draft') d.modal.querySelector('.m-foot').appendChild(assessmentSubmitBtn(a));
+        }).catch(e => toast(e.message, 'err'));
+        return;
+      }
+      case 'capability_version': {
+        // 找所属能力
+        get(`/approvals/${f.id}`).then(flow => {
+          const v = flow.obj;
+          // 需要 capId：从能力列表找
+          get('/capabilities').then(caps => {
+            const c = (caps.items || []).find(x => (x.versions || []).some(vv => vv.id === f.object_id));
+            if (c) versionApprovalModal(c.id, v);
+            else toast('未找到所属能力', 'err');
+          }).catch(() => toast('加载失败', 'err'));
+        });
+        return;
+      }
+      default: toast('暂不支持该对象类型', 'err');
+    }
+  }
+
+  /** 只读查看流程链路弹窗 */
+  function viewFlowModal(f) {
+    const body = el('div');
+    const meta = el('div');
+    const [fLabel, fCls] = FLOW_STYLE[f.status] || [f.status, 'gray'];
+    meta.innerHTML = `<b>${esc(f.title || '')}</b> <span class="badge ${fCls}">${fLabel}</span>
+      <div style="color:#888;font-size:12px;margin:6px 0">对象：${esc(OBJ_TYPE_LABEL[f.object_type] || f.object_type)} ${esc(f.object_id)} · 发起人 ${esc(f.creator_name || f.creator_id)}</div>`;
+    body.appendChild(meta);
+    body.appendChild(flowChain(f));
+    const footer = [(() => { const b = el('button', 'btn', '关闭'); b.onclick = closeModal; return b; })()];
+    openModal({ title: '审批链路', body, footer, width: 'lg' });
+  }
+
+  ROUTES.mentors = async function (page) {    const data = await get('/mentors');
     page.innerHTML = '';
     const head = el('div', 'page-head');
     head.innerHTML = `<div><h2>导师管理</h2><div class="desc">导师资格入库（须具备对应能力认定证明）、容量与带教状态</div></div>`;
@@ -561,6 +684,9 @@
       <div class="dl"><span class="k">项目载体</span><span class="v">${esc(d.project_carrier || '—')}</span></div>
       <div class="dl"><span class="k">岗位应用</span><span class="v">${esc(d.position_use || '—')}</span></div>`;
     body.appendChild(dl);
+    const flowHost = el('div'); flowHost.id = 'flowHost';
+    body.appendChild(flowHost);
+    renderApprovalFlow(flowHost, { objectType: 'learning_demand', objectId: d.id, title: '培养需求审批', _refresh: () => demandDetail(id) });
     openModal({ title: `需求详情 · ${d.id}`, body, width: 'lg' });
   }
 
@@ -640,6 +766,22 @@
       const body = el('div', 'card-body'); body.appendChild(qa); card.appendChild(body);
       page.appendChild(card);
     }
+
+    // 审批待办快捷入口
+    try {
+      const td = await get('/approvals/todos');
+      if ((td.items || []).length) {
+        const banner = el('div', 'card');
+        banner.style.cssText = 'border-color:var(--amber,#f0ad4e);background:#fffbf0;margin-top:14px';
+        banner.innerHTML = `<div style="display:flex;align-items:center;gap:12px;padding:2px 4px">
+          <span style="font-size:22px">⚖</span>
+          <div><b>${td.items.length} 条待我审批</b><div style="font-size:12px;color:#888">${(td.items.slice(0,3).map(f => `${esc(f.title || f.object_id)}`).join(' ・ '))}</div></div>
+          <button class="btn sm primary" style="margin-left:auto" id="goApprovals">去审批中心 →</button>
+        </div>`;
+        banner.querySelector('#goApprovals').onclick = () => nav('approvals');
+        page.appendChild(banner);
+      }
+    } catch {}
 
     // 最近动态
     const ev = await get('/dashboard/events?limit=12');
@@ -722,6 +864,7 @@
       } else if (v.status === 'auditing') {
         const b1 = el('button', 'btn sm success', '发布'); b1.onclick = async () => { try { await post(`/capabilities/versions/${v.id}/transition`, { to: 'published' }); toast('已发布'); capabilityDetail(id); } catch (e) { toast(e.message, 'err'); } }; actCell.appendChild(b1);
         const b2 = el('button', 'btn sm warn', '退回草稿'); b2.onclick = async () => { try { await post(`/capabilities/versions/${v.id}/transition`, { to: 'draft' }); toast('已退回'); capabilityDetail(id); } catch (e) { toast(e.message, 'err'); } }; actCell.appendChild(b2);
+        const b3 = el('button', 'btn sm', '审批流'); b3.onclick = () => versionApprovalModal(id, v); actCell.appendChild(b3);
       }
       const edit = el('button', 'btn sm', '新增修订版'); edit.onclick = () => versionForm(id, v.grade); actCell.appendChild(edit);
       tb.appendChild(tr);
@@ -812,7 +955,11 @@
       const act = $('td:last-child', tr);
       const btn = el('button', 'btn sm', '评分/详情');
       btn.onclick = () => {
-        const d = openModal({ title: `考核单 · ${a.id}`, body: assessmentForm(a), footer: [], width: 'lg' });
+        const refresh = () => {
+          const d = openModal({ title: `考核单 · ${a.id}`, body: assessmentForm(a, refresh), footer: [], width: 'lg' });
+          if (a.status === 'draft') d.modal.querySelector('.m-foot').appendChild(assessmentSubmitBtn(a));
+        };
+        const d = openModal({ title: `考核单 · ${a.id}`, body: assessmentForm(a, refresh), footer: [], width: 'lg' });
         if (a.status === 'draft') d.modal.querySelector('.m-foot').appendChild(assessmentSubmitBtn(a));
       };
       act.appendChild(btn);
@@ -847,7 +994,7 @@
     page.appendChild(createCard);
   };
 
-  function assessmentForm(a) {
+  function assessmentForm(a, refresh) {
     const body = el('div');
     const dl = el('div', 'detail-list');
     dl.innerHTML = `
@@ -887,6 +1034,10 @@
       body.appendChild(t);
     }
     body.dataset.asId = a.id;
+    // 考核复核审批面板（评审后复核流转）
+    const flowHost = el('div'); flowHost.id = 'flowHost';
+    body.appendChild(flowHost);
+    renderApprovalFlow(flowHost, { objectType: 'assessment', objectId: a.id, title: '考核复核审批', _refresh: refresh });
     return body;
   }
 
@@ -1833,7 +1984,186 @@
     } catch (e) { toast(e.message, 'err'); }
   }
 
-    window.__fw = { api, get, post, toast, openModal, closeModal, tStatusSafe, STATUS, fmtDate, myRoles, hasRole, canSee };
+  // ============ 通用审批流面板（任务/需求/考核/版本详情共用） ============
+  const FLOW_STYLE = {
+    running: ['进行中', 'amber'], approved: ['已通过', 'green'],
+    rejected: ['已驳回', 'red'], withdrawn: ['已撤回', 'gray'], cancelled: ['已取消', 'gray'],
+  };
+  const NODE_STYLE = { pending: ['待审批', 'amber'], approved: ['已通过', 'green'], rejected: ['已驳回', 'red'], skipped: ['已跳过', 'gray'] };
+
+  /** 渲染单条审批流的节点链路 */
+  function flowChain(flow) {
+    const chain = el('div', 'flow-chain');
+    chain.style.cssText = 'display:flex;gap:0;flex-wrap:wrap;align-items:stretch;margin:6px 0 10px';
+    (flow.nodes || []).forEach((n, i) => {
+      const [nLabel, nCls] = NODE_STYLE[n.status] || [n.status, 'gray'];
+      const step = el('div', `flow-node ${nCls}`);
+      step.style.cssText = 'flex:1;min-width:150px;border:1px solid var(--border,#ddd);border-radius:8px;padding:10px;position:relative;margin:0 6px';
+      step.innerHTML = `
+        <div style="font-size:11px;color:#888">第 ${n.step_no} 级 · ${esc(n.role_label || '审批人')}</div>
+        <div style="font-weight:600;margin:4px 0">${esc(n.approver_name || n.approver_id)}</div>
+        <div><span class="badge ${nCls}">${nLabel}</span></div>
+        ${n.comment ? `<div style="font-size:12px;color:#555;margin-top:6px">意见：${esc(n.comment)}</div>` : ''}
+        ${n.decided_at ? `<div style="font-size:11px;color:#999;margin-top:4px">${fmtDate(n.decided_at)}</div>` : ''}`;
+      if (i < (flow.nodes || []).length - 1) {
+        const arrow = el('div', 'flow-arrow');
+        arrow.style.cssText = 'align-self:center;color:#bbb;font-weight:700';
+        arrow.textContent = '→';
+        chain.appendChild(step); chain.appendChild(arrow);
+      } else chain.appendChild(step);
+    });
+    return chain;
+  }
+
+  /** 申请发起表单（选人即可，多级 = 多行） */
+  function approvalInitForm(opts, onDone) {
+    const body = el('div');
+    const hint = el('div', 'desc', `发起「${opts.title || opts.objectId}」的审批流：审批人将按顺序逐级审批，全部通过后业务单据状态自动推进。`);
+    body.appendChild(hint);
+    const item = el('div');
+    item.innerHTML = `<div class="form-item" style="margin-top:10px"><label class="req">审批链（按顺序，至少 1 级）</label></div>`;
+    body.appendChild(item);
+    const rows = el('div'); rows.id = 'apprRows';
+    const addRow = (empId = '', role = '') => {
+      const r = el('div', 'form-item');
+      r.style.cssText = 'display:flex;gap:8px;margin-bottom:8px;align-items:center';
+      r.innerHTML = `
+        <span style="color:#888;font-size:12px">第 ${rows.children.length + 1} 级</span>
+        <select style="flex:1;min-width:180px;padding:8px">${(EMP_LIST || []).map(e => `<option value="${esc(e.id)}" ${e.id === empId ? 'selected' : ''}>${esc(e.name)} (${esc(e.id)})</option>`).join('')}</select>
+        <input placeholder="角色（如：分公司负责人）" value="${esc(role)}" style="flex:1;min-width:140px;padding:8px">`;
+      rows.appendChild(r);
+    };
+    addRow();
+    body.appendChild(rows);
+    const more = el('button', 'btn sm', '+ 增加一级');
+    more.onclick = () => { addRow(); };
+    body.appendChild(more);
+    const footer = [
+      (() => { const b = el('button', 'btn', '取消'); b.onclick = closeModal; return b; })(),
+      (() => { const b = el('button', 'btn primary', '发起审批'); b.onclick = async () => {
+        const approvers = [];
+        $$('#apprRows .form-item').forEach(r => {
+          const emp = $('select', r)?.value;
+          const role = $('input', r)?.value.trim();
+          if (emp) approvers.push({ employeeId: emp, roleLabel: role || '审批人' });
+        });
+        if (!approvers.length) { toast('请选择至少一位审批人', 'err'); return; }
+        try {
+          await post('/approvals', { ...opts, approvers });
+          toast('审批流已发起'); onDone();
+        } catch (e) { toast(e.message, 'err'); }
+      }; return b; })(),
+    ];
+    openModal({ title: `发起审批 · ${opts.objectId}`, body, footer, width: 'lg' });
+  }
+
+  /**
+   * 通用审批流程面板
+   * @param {HTMLElement} container 注入点
+   * @param {object} opts { objectType, objectId, title }
+   */
+  async function renderApprovalFlow(container, opts) {
+    container.innerHTML = '';
+    const head = el('div', 'card-head');
+    head.innerHTML = `<span>审批流程</span><span style="font-size:12px;color:#999;margin-left:8px">多级顺序审批 · 全部通过后自动推进业务状态</span>`;
+    container.appendChild(head);
+
+    let flows = [];
+    try { flows = (await get(`/approvals?objectType=${encodeURIComponent(opts.objectType)}&objectId=${encodeURIComponent(opts.objectId)}`)).items || []; }
+    catch { flows = []; }
+
+    if (!flows.length) {
+      const emptyRow = el('div', 'empty-state', '尚未发起审批流');
+      emptyRow.style.cssText = 'padding:16px;text-align:center;color:#999;font-size:13px';
+      container.appendChild(emptyRow);
+      if (hasRole('system_admin', 'coordinator')) {
+        const initBtn = el('button', 'btn sm primary', '+ 发起审批');
+        initBtn.style.marginTop = '8px';
+        initBtn.onclick = () => approvalInitForm(opts, () => {
+          // 发起成功后：若提供了 _refresh 则整体重开详情；否则原地重汇面板
+          if (opts._refresh) opts._refresh();
+          else renderApprovalFlow(container, opts);
+        });
+        container.appendChild(initBtn);
+      }
+      return;
+    }
+    // 最新一条（当前展示用）
+    const flow = flows[0];
+    const [fLabel, fCls] = FLOW_STYLE[flow.status] || [flow.status, 'gray'];
+    const meta = el('div');
+    meta.style.cssText = 'display:flex;gap:12px;align-items:center;margin:8px 0';
+    meta.innerHTML = `
+      <b>${esc(flow.title || '')}</b>
+      <span class="badge ${fCls}">${fLabel}</span>
+      <span style="color:#888;font-size:12px">发起人：${esc(flow.creator_name || flow.creator_id)}</span>
+      <span style="color:#888;font-size:12px">${fmtDate(flow.created_at)}</span>
+      ${flow.finished_at ? `<span style="color:#888;font-size:12px">结束：${fmtDate(flow.finished_at)}</span>` : ''}`;
+    container.appendChild(meta);
+    container.appendChild(flowChain(flow));
+
+    // 当前操作：审批人处理 / 发起人撤回
+    const me = ME?.employee_id;
+    const actionBar = el('div');
+    actionBar.style.cssText = 'display:flex;gap:8px;margin-top:6px';
+    const cur = (flow.nodes || []).find(n => n.step_no === flow.current_step);
+    if (flow.status === 'running') {
+      if (cur && cur.approver_id === me && cur.status === 'pending') {
+        const pass = el('button', 'btn sm success', '通过');
+        pass.onclick = () => approveDecide(cur.id, 'approve', opts);
+        const reject = el('button', 'btn sm danger', '驳回');
+        reject.onclick = () => approveDecide(cur.id, 'reject', opts);
+        actionBar.appendChild(pass); actionBar.appendChild(reject);
+      } else if (flow.creator_id === me) {
+        const w = el('button', 'btn sm warn', '撤回');
+        w.onclick = async () => {
+          try { await post(`/approvals/${flow.id}/withdraw`); toast('已撤回');
+            if (opts._refresh) opts._refresh(); else renderApprovalFlow(container, opts);
+          }
+          catch (e) { toast(e.message, 'err'); }
+        };
+        actionBar.appendChild(w);
+      }
+    }
+    if (actionBar.children.length) container.appendChild(actionBar);
+  }
+
+  /** 审批通过/驳回（带意见） */
+  function approveDecide(nodeId, decision, opts) {
+    const body = el('div');
+    body.innerHTML = `<label>审批意见（${decision === 'approve' ? '通过' : '驳回'}）</label>
+      <textarea id="apprComment" style="width:100%;min-height:80px;margin-top:8px" placeholder="${decision === 'approve' ? '同意 / 补充意见…' : '请说明驳回原因…'}"></textarea>`;
+    const footer = [
+      (() => { const b = el('button', 'btn', '取消'); b.onclick = closeModal; return b; })(),
+      (() => { const b = el('button', 'btn primary', '确认' + (decision === 'approve' ? '通过' : '驳回')); b.onclick = async () => {
+        try {
+          await post(`/approvals/nodes/${nodeId}/decide`, { decision, comment: $('#apprComment').value.trim() });
+          toast(decision === 'approve' ? '已通过' : '已驳回');
+          // 若在详情弹窗内操作：关闭意见窗并整体刷新详情（状态徽章与流程链同步更新）
+          closeModal();
+          if (opts._refresh) opts._refresh();
+          else { const host = document.getElementById('flowHost'); if (host) renderApprovalFlow(host, opts); }
+        } catch (e) { toast(e.message, 'err'); }
+      }; return b; })(),
+    ];
+    openModal({ title: decision === 'approve' ? '审批通过' : '驳回', body, footer });
+  }
+
+  /** 版本审批流弹窗（auditing 版本专用） */
+  function versionApprovalModal(capId, v) {
+    const body = el('div');
+    const flowHost = el('div'); flowHost.id = 'flowHost';
+    body.appendChild(flowHost);
+    const opts = {
+      objectType: 'capability_version', objectId: String(v.id),
+      title: `能力标准发布审批 · ${v.version_no}`, _refresh: () => capabilityDetail(capId),
+    };
+    renderApprovalFlow(flowHost, opts);
+    const footer = [(() => { const b = el('button', 'btn', '关闭'); b.onclick = closeModal; return b; })()];
+    openModal({ title: `版本审批流 · ${v.version_no}`, body, footer, width: 'lg' });
+  }
+
+  window.__fw = { api, get, post, toast, openModal, closeModal, tStatusSafe, STATUS, fmtDate, myRoles, hasRole, canSee };
 
   // ============ 启动 ============
   (async function boot() {
@@ -1845,6 +2175,8 @@
       const r = await get('/auth/me');
       ME = r.user; localStorage.setItem('fw_user', JSON.stringify(ME));
       renderLayout(); nav('dashboard');
+      // 预载员工列表（审批流发起选人）
+      try { EMP_LIST = (await get('/employees')).items || EMP_LIST; } catch {}
     } catch { renderLogin(); }
   })();
 })();

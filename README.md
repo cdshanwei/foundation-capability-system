@@ -40,7 +40,7 @@ node scripts/smoke.js            # 需服务器在 3900 运行
 bash scripts/run-e2e.sh
 ```
 
-覆盖（对应方案 13 条验收场景）：登录与角色、能力版本发布门槛(draft→auditing→published)、无能力证明导师入库被拒、匹配返回可解释理由与未满足条件、培养任务立项锁定已发布版本、**并发容量控制**（容量跨能力共享、事务内复查防超配）、需求去重、一票否决判定、主导师回避、考核通过写回能力档案、待应用验证状态、**知识成果状态机（draft→专业审核→试用→发布）**、**岗位应用复评闭环（应用验证通过任务才 completed）**、**激励幂等（同一来源不重复支付）+ 送审/批准/发放/冲正流水线**、**八项管理指标**、Excel 导入导出。
+覆盖（对应方案 13 条验收场景）：登录与角色、能力版本发布门槛(draft→auditing→published)、无能力证明导师入库被拒、匹配返回可解释理由与未满足条件、培养任务立项锁定已发布版本、**并发容量控制**（容量跨能力共享、事务内复查防超配）、需求去重、一票否决判定、主导师回避、考核通过写回能力档案、待应用验证状态、**知识成果状态机（draft→专业审核→试用→发布）**、**岗位应用复评闭环（应用验证通过任务才 completed）**、**激励幂等（同一来源不重复支付）+ 送审/批准/发放/冲正流水线**、**八项管理指标**、Excel 导入导出、**业务审批流**（多级顺序审批/发起人回避/跳级拦截/终端通过自动推进业务状态/撤回/驳回回退/审计留痕）。
 
 ## 业务闭环与页面
 
@@ -54,6 +54,7 @@ bash scripts/run-e2e.sh
 | 培养任务 | 立项（锁定已发布版本）→ 三方确认 → 培养 → 送考 → 考核 → 应用验证状态机推进 |
 | 独立考核 | 独立考核人评分（回避校验 + 一票否决 + 总分判定 + 复核）、发起考核 |
 | 能力档案 | 按员工查看能力认定记录（来源/等级/有效期/状态） |
+| **审批中心** | **我的待审批 + 我发起的**；待办一键「去审批」直达详情（支持/驳回带意见）、发起人可撤回、流程链节点可视化（状态徽章/意见/时间），工作台待办横幅提醒 |
 | 统计看板 | 六问题读数 + 需求/任务/能力/档案状态分布 |
 | 知识成果 | 成果单元（指导书/检查表/课件/案例）创建 → 专业审核 → 试用 → 发布，沉淀专家经验 |
 | 应用复评 | 岗位应用证据登记 → 复评确认（通过则任务闭环 completed）→ 归档最近应用 |
@@ -112,6 +113,14 @@ bash scripts/run-e2e.sh
 | PUT | `/api/users/:id/active` | 启停账号（停用后不可登录；admin 不可停用） |
 | GET | `/api/import/template/employees` | 下载员工批量导入模板（含「填写说明」sheet 与有效组织清单） |
 | POST | `/api/import/employees` | **员工批量导入（仅 system_admin）**：上传 xlsx，返回 created/skipped（重复/缺字段/坏组织明细） |
+| **业务审批流**（全单据挂接：任务 / 需求 / 考核 / 能力版本） | | |
+| POST | `/api/approvals` | 发起审批流（body：`{objectType, objectId, title, approvers:[{employeeId, roleLabel}]}`；发起人回避、同单据仅一活流） |
+| GET | `/api/approvals?objectType=&objectId=` | 按单据查审批流（历史留痕，含节点链与关联单据信息） |
+| GET | `/api/approvals/todos` | 我的待审批（当前节点指派给我的 pending 节点） |
+| GET | `/api/approvals/mine` | 我发起的审批流 |
+| GET | `/api/approvals/:id` | 流程详情（发起人/状态/结束时间/节点链：审批人/角色/状态/意见/时间） |
+| POST | `/api/approvals/nodes/:nodeId/decide` | 审批操作 `{decision:'approve'|'reject', comment}`（双重校验：当前步 + 指派本人） |
+| POST | `/api/approvals/:id/withdraw` | 发起人撤回（进行中流程 → withdrawn，节点标记 skipped） |
 
 ## 关键设计决策
 
@@ -123,7 +132,8 @@ bash scripts/run-e2e.sh
 - **应用闭环**：考核通过但无应用证据 → 任务停 `verification`；登记应用验证并复评 `confirmed` 后任务才 `completed`（不自动完成全过程）。
 - **激励幂等**：同一 `source_type+source_id` 只允许一条有效激励，重复提交返回既有记录 `duplicate:true`，配合「冲正后再重算」形成防重复支付闭环；未发布政策不可测算。
 - **系统管理**：组织/员工/账号三套后台管理均为软变更（`valid=0`/`status=left`/`active=0` 保留历史与审计），不物理删除；组织停用前置校验（有下级或在职员工拒绝）；员工一人一账号（绑定唯一）；所有管理操作写入 `workflow_event` 审计日志；账号/组织接口仅 `system_admin/hr/coordinator`、**员工批量导入仅 `system_admin`**（权限矩阵见上，冒烟覆盖学员/人力越权 403）。
-- **角色化界面**：侧栏 16 个菜单按登录人角色过滤渲染（`roles` 白名单，缺省=登录可见，`system_admin` 恒全量），无权限菜单不渲染、直达路由被护栏拦截；页面内操作按钮同步按角色收敛（如培养需求的审核/匹配按钮、员工行的编辑/离职按钮），前端隐藏 + 后端 403 双保险。角色矩阵见「角色与菜单」。
+- **业务审批流**：多级顺序审批（`approval_flow` 主表 + `approval_node` 节点链，step_no 严格递增）；一单据一活流（部分唯一索引 `WHERE status='running'`，撤回后可按同一单据重发，历史流完整留存留痕）；发起人回避（不能同时作为审批人）；审批双重校验（`step_no==current_step` 且 `approver_id==operatorId`，跳级/代批/非本人 400）；**末节点通过才联动业务状态**（任务 `pending→confirmed` 并确认预留、需求 `biz_pending/unit_checked→waiting`、考核复评 `pending→reviewed`、能力版本 `auditing→published`；驳回一律回退源头状态）；每次操作写 `approval_flow` 审计事件（submit/approve/approve_finish/reject/withdraw）。
+- **角色化界面**：侧栏 17 个菜单按登录人角色过滤渲染（`roles` 白名单，缺省=登录可见，`system_admin` 恒全量），无权限菜单不渲染、直达路由被护栏拦截；页面内操作按钮同步按角色收敛（如培养需求的审核/匹配按钮、员工行的编辑/离职按钮），前端隐藏 + 后端 403 双保险。角色矩阵见「角色与菜单」。
 - **表单体验**：全局输入/下拉/多行文本框加大 padding（10px 12px）与字号（13.5px），弹窗宽度 620→680（大表单 860→900），筛选栏同规格，下拉框加箭头指示，适配中文填写友好。
 
 ## 角色与菜单可见性
@@ -134,6 +144,7 @@ bash scripts/run-e2e.sh
 | 导师匹配 | system_admin / coordinator / unit_admin / branch_head |
 | 培养任务 | 上述 + mentor |
 | 独立考核 | 上述 + assessor |
+| 审批中心 | system_admin / coordinator / unit_admin / branch_head / mentor / assessor / hr / business / finance（全部业务角色） |
 | 知识成果 | system_admin / coordinator / business / unit_admin / branch_head / mentor |
 | 应用复评 | 上述 + learner |
 | 激励预算 | system_admin / coordinator / unit_admin / hr / finance |
@@ -144,20 +155,20 @@ bash scripts/run-e2e.sh
 
 ```
 src/
-  db/        database.js（node:sqlite + withTransaction）schema.js（18 实体 + 三期扩展）seed.js（二期+三期种子）
-  routes/    api.js（REST 全路由，含三期 knowledge/applications/incentives/metrics 与系统管理 orgs/users/employees）
-  services/  auth / capabilities / demands / matching / assignments / assessments / dashboard / excel / phase3（三期）/ admin（系统管理）
+  db/        database.js（node:sqlite + withTransaction）schema.js（18 实体 + 三期扩展 + 审批流）seed.js（二期+三期种子）
+  routes/    api.js（REST 全路由，含三期 knowledge/applications/incentives/metrics、系统管理 orgs/users/employees、审批流 approvals）
+  services/  auth / capabilities / demands / matching / assignments / assessments / dashboard / excel / phase3（三期）/ admin（系统管理）/ approvals（审批流）
 public/
-  index.html  css/app.css  js/app.js（SPA 前端 16 页，含系统管理 3 页）
+  index.html  css/app.css  js/app.js（SPA 前端 17 页：二期 9 + 三期 4 + 系统管理 3 + 审批中心 1）
 scripts/
-  smoke.js    端到端冒烟（171 项断言：二期 75 + 三期 49 + 系统管理 37 + 批量导入 10）
+  smoke.js    端到端冒烟（226 项断言：二期+三期+系统管理+审批流）
   run-e2e.sh  一键验证
 data/          SQLite 数据文件（运行时生成）
 ```
 
 ## 与方案的对应关系
 
-- 数据模型：方案八「整体数据架构」约 18 个实体取二期子集 + **三期扩展**：`knowledge_asset`（成果单元，方案1.3）、`incentive_policy`/`incentive_claim`（激励测算与发放，方案三业务对象）、`application_review`（岗位应用复评闭环）；系统管理复用二期既有 `organization`/`employee`/`users` 三实体（无需建新表）。
+- 数据模型：方案八「整体数据架构」约 18 个实体取二期子集 + **三期扩展**：`knowledge_asset`（成果单元，方案1.3）、`incentive_policy`/`incentive_claim`（激励测算与发放，方案三业务对象）、`application_review`（岗位应用复评闭环）；系统管理复用二期既有 `organization`/`employee`/`users` 三实体（无需建新表）；**审批流扩展** `approval_flow`/`approval_node`（方案 9.2 流程审批的通用支撑，挂接四类单据）。
 - 接口设计：见上表与方案 9.2 的 POST `/capabilities/{id}/versions`、`/assignments/{id}/confirm`、`/assessments/{id}/submit` 三处接口要点；三期对齐「激励事项待测算/待审核/已批准/待发放/已发放/冲正」状态流程。
 - 验收场景：冒烟测试逐一对应方案 13 条验收（并发容量、一票否决、需求去重、回避规则、状态机、可解释匹配、**通过考核无应用证据标记待验证**、**同一奖励重复提交不重复生成支付**等）。
 
@@ -166,6 +177,7 @@ data/          SQLite 数据文件（运行时生成）
 - 评价中心（360°）与报表多维分析（方案四期）未纳入本阶段。
 - 组织管理为单层树维护（新增/改名/调上级/停用），未做组织合并历史追溯视图；组织树展示全量组织（含已停用灰显）。
 - 员工 Excel 批量导入仅支持「新增」（已存在编号跳过），批量编辑/批量离职建议走接口或页面逐个操作。
+- 审批流为通用顺序审批（发起时手工配置审批人链与角色标签），暂未预置按组织/角色的自动路由模板（可按部门负责人→统筹办规则升级）；同一员工充当多节点审批人会被拒绝（发起即 400）。
 - 账号重置密码不出具临时密码单（无邮件/短信通道），由管理员线下告知新密码。
 - 激励发放为「登记批次+外部回执」的台账模式，未对接实际支付系统（由财务线下回传单号）。
 - 知识成果暂未与培养任务教材引用打通（成果可关联能力/版本，任务侧引用待四期）。

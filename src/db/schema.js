@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { db, dbInfo } from './database.js';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 export function ensureUserIdColumn() {
   // 兼容性迁移：早期表缺少 employee_id 时补列
@@ -339,6 +339,37 @@ export function initSchema() {
   CREATE INDEX IF NOT EXISTS idx_assignment_mentor ON training_assignment(mentor_id);
   CREATE INDEX IF NOT EXISTS idx_demand_status ON learning_demand(status);
   CREATE INDEX IF NOT EXISTS idx_assessment_employee ON assessment(employee_id);
+
+  -- ============ 业务审批流（通用，可挂接任务/需求/考核/版本等单据） ============
+  CREATE TABLE IF NOT EXISTS approval_flow (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    object_type TEXT NOT NULL,                 -- assignment培养任务/learning_demand需求/assessment考核/capability_version能力版本
+    object_id TEXT NOT NULL,                   -- 单据编号（TA2026-.../D2026-.../AS.../C0X 版本号）
+    title TEXT DEFAULT '',                     -- 流程标题（如"培养任务立项审批"）
+    creator_id TEXT NOT NULL REFERENCES employee(id),  -- 发起人（单据业务负责人）
+    current_step INTEGER NOT NULL DEFAULT 1,   -- 当前待审批步骤序号（从1起）
+    status TEXT NOT NULL DEFAULT 'running',    -- running进行中/approved全部通过/rejected已驳回/cancelled已取消/withdrawn已撤回
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_flow_creator ON approval_flow(creator_id);
+  CREATE INDEX IF NOT EXISTS idx_flow_status ON approval_flow(status);
+  -- 同一单据同一时刻只有一条进行中的审批流；历史流（已通过/驳回/撤回）可并存留痕
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_flow_active ON approval_flow(object_type, object_id) WHERE status='running';
+
+  CREATE TABLE IF NOT EXISTS approval_node (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    flow_id INTEGER NOT NULL REFERENCES approval_flow(id),
+    step_no INTEGER NOT NULL,                 -- 步骤序号 1..N
+    approver_id TEXT NOT NULL REFERENCES employee(id),  -- 审批人
+    role_label TEXT DEFAULT '',               -- 节点角色（如"单位负责人""统筹办"）
+    status TEXT NOT NULL DEFAULT 'pending',   -- pending待审批/approved已通过/rejected已驳回/skipped已跳转
+    comment TEXT DEFAULT '',                  -- 审批意见
+    decided_at TEXT,
+    UNIQUE (flow_id, step_no)
+  );
+  CREATE INDEX IF NOT EXISTS idx_node_approver ON approval_node(approver_id, status);
+  CREATE INDEX IF NOT EXISTS idx_node_flow ON approval_node(flow_id, step_no);
   `);
 
   ensureUserIdColumn();

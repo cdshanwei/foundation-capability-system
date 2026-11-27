@@ -15,6 +15,7 @@ import * as dashboardSvc from '../services/dashboard.js';
 import * as excelSvc from '../services/excel.js';
 import * as phase3Svc from '../services/phase3.js';
 import * as adminSvc from '../services/admin.js';
+import * as approvalSvc from '../services/approvals.js';
 import { db } from '../db/database.js';
 
 export const { requireAuth, requireRoles } = authSvc;
@@ -40,6 +41,7 @@ export function apiRouter() {
   router.use('/applications', applicationRoutes());
   router.use('/incentives', incentiveRoutes());
   router.use('/metrics', metricRoutes());
+  router.use('/approvals', approvalRoutes());
   return router;
 }
 
@@ -238,6 +240,56 @@ function dashboardRoutes() {
     // 服务端逐对象鉴权：跨单位不可访问（简化：二期按对象类型+组织过滤，此处返回列表）
     const { objectType, objectId } = req.query;
     res.json({ items: listEvidence(objectType, objectId) });
+  });
+  return r;
+}
+
+/** 通用业务审批流路由 */
+function approvalRoutes() {
+  const r = Router();
+  // 我的待办（审批人视角）
+  r.get('/todos', (req, res) => {
+    res.json({ items: approvalSvc.myTodos(req.user.employee_id) });
+  });
+  // 我发起的
+  r.get('/mine', (req, res) => {
+    res.json({ items: approvalSvc.listFlows({ creatorId: req.user.employee_id }) });
+  });
+  // 按单据查流（审批链路展示）
+  r.get('/', (req, res) => {
+    const { objectType, objectId, status } = req.query;
+    if (objectType && objectId) {
+      return res.json({ items: approvalSvc.findFlowsByObject(objectType, objectId) });
+    }
+    res.json({ items: approvalSvc.listFlows({ status, creatorId: req.query.creatorId }) });
+  });
+  // 流程详情
+  r.get('/:id', (req, res) => {
+    const f = approvalSvc.getApprovalFlow(Number(req.params.id));
+    if (!f) return res.status(404).json({ error: '审批流不存在' });
+    res.json(f);
+  });
+  // 发起审批流（立项/提交角色）
+  r.post('/', requireRoles('system_admin', 'coordinator', 'business', 'unit_admin', 'branch_head', 'mentor', 'assessor'), (req, res) => {
+    try {
+      const out = approvalSvc.createApproval({ ...req.body, operatorId: req.user.employee_id });
+      res.status(201).json(out);
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+  // 审批：通过/驳回（审批人本人）
+  r.post('/nodes/:nodeId/decide', (req, res) => {
+    try {
+      const out = approvalSvc.decideApproval(Number(req.params.nodeId), {
+        decision: req.body.decision, operatorId: req.user.employee_id, comment: req.body.comment || '',
+      });
+      res.json(out);
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+  // 撤回（发起人）
+  r.post('/:id/withdraw', (req, res) => {
+    try {
+      res.json(approvalSvc.withdrawApproval(Number(req.params.id), req.user.employee_id));
+    } catch (e) { res.status(400).json({ error: e.message }); }
   });
   return r;
 }

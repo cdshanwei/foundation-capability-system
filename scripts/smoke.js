@@ -427,5 +427,118 @@ console.log('\n12. 系统管理（组织/员工/账号）');
   }
 }
 
+// ---------- 13. 业务审批流（多级顺序审批 + 状态联动） ----------
+console.log('\n13. 业务审批流（多级顺序审批 + 状态联动）');
+{
+  // 13.1 准备一张 biz_pending 需求（独立新建，避免与第5节 D2026-005 状态纠缠；批次用全新值避免查重冲突）
+  const newDemand = await api('POST', '/demands', {
+    employeeId: 'E0203', capabilityId: 'C02', targetGrade: 'L1', batch: '2026-审批流', orgId: 'BR-B1',
+  }, 201);
+  const demandId = newDemand.data.id;
+  await api('POST', `/demands/${demandId}/transition`, { to: 'biz_pending' });
+  const dCheck = await api('GET', `/demands/${demandId}`);
+  check('审批流前提：需求处于业务待审', dCheck.data.status === 'biz_pending');
+
+  // 13.2 发起人发起两级审批流（E0050 分公司负责人 → E0010 统筹办）
+  const savedToken = token;
+  const flow = await api('POST', '/approvals', {
+    objectType: 'learning_demand', objectId: demandId,
+    title: `需求审批 ${demandId}`,
+    approvers: [
+      { employeeId: 'E0050', roleLabel: '分公司负责人' },
+      { employeeId: 'E0010', roleLabel: '统筹办' },
+    ],
+  }, 201);
+  const flowId = flow.data.id;
+  check('发起两级审批流', flowId > 0 && flow.data.status === 'running');
+  check('流程链含两级节点', flow.data.nodes.length === 2 && flow.data.current_step === 1);
+  check('流程链首节点为审批人E0050', flow.data.nodes[0].approver_id === 'E0050' && flow.data.nodes[0].status === 'pending');
+
+  // 13.3 反例：发起人（admin/E0001）不能同一人审批 → 发起时即被拒
+  const selfFlow = await api('POST', '/approvals', {
+    objectType: 'learning_demand', objectId: demandId,
+    approvers: [{ employeeId: 'E0001', roleLabel: '自己' }],
+  }, 400);
+  check('发起人不能同时作为审批人(400)', selfFlow.status === 400);
+  // 同一单据重复发起（已有活流）被拒
+  const dupFlow = await api('POST', '/approvals', {
+    objectType: 'learning_demand', objectId: demandId,
+    approvers: [{ employeeId: 'E0050', roleLabel: 'XX' }, { employeeId: 'E0060', roleLabel: 'YY' }],
+  }, 400);
+  check('同一单据已有活流不可重复发起(400)', dupFlow.status === 400);
+
+  // 13.4 跳级审批被拒（hr 抢批第2级，非当前步）
+  const hrL = await api('POST', '/auth/login', { username: 'hr', password: 'admin123' });
+  token = hrL.data.token;
+  const jumpBack = await api('POST', `/approvals/nodes/${flow.data.nodes[1].id}/decide`, { decision: 'approve', comment: '跳级' }, 400);
+  check('跳级审批被拒：未轮到第2级(400)', jumpBack.status === 400);
+  // 非审批人审批被拒（hr 不是 E0050，也不是 E0010→它其实是 E0001 员工？hr 绑定 E0001？）
+  // hr 账号绑 E0001=系统管理员员工，无权代理 E0050 节点
+  const notMine = await api('POST', `/approvals/nodes/${flow.data.nodes[0].id}/decide`, { decision: 'approve', comment: '替审' }, 400);
+  check('非指派审批人不可代批(400)', notMine.status === 400);
+  token = savedToken;
+
+  // 13.5 第1级（branch-a/E0050）通过：流转第2级，业务状态保持 biz_pending
+  const brA = await api('POST', '/auth/login', { username: 'branch-a', password: 'admin123' });
+  token = brA.data.token;
+  const todos1 = await api('GET', '/approvals/todos');
+  check('第1级审批人待办命中', todos1.data.items.length === 1 && todos1.data.items[0].id === flowId);
+  const s1 = await api('POST', `/approvals/nodes/${flow.data.nodes[0].id}/decide`, { decision: 'approve', comment: '分公司同意' });
+  check('第1级通过后流程仍进行中', s1.data.status === 'running' && s1.data.current_step === 2);
+  check('第1级节点标记已通过', s1.data.nodes[0].status === 'approved' && s1.data.nodes[0].comment === '分公司同意');
+  const dAfter1 = await api('GET', `/demands/${demandId}`);
+  check('第1级通过后业务状态不变(biz_pending)', dAfter1.data.status === 'biz_pending');
+  // 第1级完成后待办清空
+  const todos1b = await api('GET', '/approvals/todos');
+  check('第1级审批后待办清空、待办流转到第2级', todos1b.data.items.length === 0 || todos1b.data.items.every(i => i.current_step !== 1));
+
+  // 13.6 第2级（coord/E0010）终审通过：flow approved + 需求自动 waiting
+  const co = await api('POST', '/auth/login', { username: 'coord', password: 'admin123' });
+  token = co.data.token;
+  const todos2 = await api('GET', '/approvals/todos');
+  check('第2级审批人待办命中', todos2.data.items.length === 1 && todos2.data.items[0].id === flowId);
+  const s2 = await api('POST', `/approvals/nodes/${flow.data.nodes[1].id}/decide`, { decision: 'approve', comment: '统筹办同意' });
+  check('终审通过后流程整体已通过', s2.data.status === 'approved');
+  const dAfter2 = await api('GET', `/demands/${demandId}`);
+  check('终审通过后需求自动待匹配(waiting)', dAfter2.data.status === 'waiting');
+  // 已结束流程不可再审批
+  const again = await api('POST', `/approvals/nodes/${flow.data.nodes[1].id}/decide`, { decision: 'approve' }, 400);
+  check('已结束流程不可再审批(400)', again.status === 400);
+  // 审计留痕：approval_flow approve_finish + learning_demand approval_passed
+  token = savedToken;
+  token = (await api('POST', '/auth/login', { username: 'admin', password: 'admin123' })).data.token;
+  const evt = await api('GET', '/dashboard/events?objectType=approval_flow');
+  check('审批流审计留痕(approve_finish)', Array.isArray(evt.data.items) && evt.data.items.some(e => e.action === 'approve_finish'));
+
+  // 13.7 撤回与重发（撤回后节点 skipped，且可重发新流）
+  const flow2 = await api('POST', '/approvals', {
+    objectType: 'learning_demand', objectId: demandId,
+    approvers: [{ employeeId: 'E0060', roleLabel: '分公司B负责人' }],
+  }, 201);
+  const wd = await api('POST', `/approvals/${flow2.data.id}/withdraw`);
+  check('发起人撤回进行中流程', wd.data.status === 'withdrawn' && wd.data.nodes[0].status === 'skipped');
+  const flow3 = await api('POST', '/approvals', {
+    objectType: 'learning_demand', objectId: demandId,
+    approvers: [{ employeeId: 'E0060', roleLabel: '分公司B负责人' }],
+  }, 201);
+  check('撤回后可重新发起（历史流留存）', flow3.data.id > 0 && flow3.data.status === 'running');
+  // 清理
+  await api('POST', `/approvals/${flow3.data.id}/withdraw`);
+
+  // 13.8 驳回场景：驳回后整流 rejected + 需求回 biz_pending
+  const flow4 = await api('POST', '/approvals', {
+    objectType: 'learning_demand', objectId: demandId,
+    approvers: [{ employeeId: 'E0050', roleLabel: '分公司负责人' }],
+  }, 201);
+  token = brA.data.token;
+  const rj = await api('POST', `/approvals/nodes/${flow4.data.nodes[0].id}/decide`, { decision: 'reject', comment: '材料不齐' });
+  check('驳回后整流已驳回', rj.data.status === 'rejected');
+  const dAfterRj = await api('GET', `/demands/${demandId}`);
+  check('驳回后需求回到业务待审(biz_pending)', dAfterRj.data.status === 'biz_pending');
+  // 清理：需求撤回退出（避免污染计数），其残留审批流为 rejected/withdrawn 历史留痕可保留
+  token = savedToken;
+  await api('POST', `/demands/${demandId}/transition`, { to: 'withdrawn' });
+}
+
 console.log(`\n========== 结果：${passed} 通过 / ${failed} 失败 ==========`);
 process.exit(failed ? 1 : 0);
